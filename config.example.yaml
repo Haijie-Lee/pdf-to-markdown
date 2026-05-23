@@ -1,0 +1,24 @@
+# PDF-to-Markdown CLI Configuration
+# Copy this file to ~/.pdf2md/config.yaml and edit as needed.
+
+# Device configuration
+# Options: "cpu" (default), "cuda" (requires NVIDIA GPU + CUDA)
+device: "cpu"
+
+# OCR options
+# Set to true to force OCR on all pages (useful for scanned PDFs)
+force_ocr: false
+
+# Re-detect inline math blocks using LLM (requires use_llm: true)
+redo_inline_math: false
+
+# LLM Enhancement Configuration
+# Enable for better table/formula recognition (requires API key)
+llm:
+  enabled: false
+  api_key: "your-api-key-here"  # or use PDF2MD_LLM_API_KEY env var
+  base_url: "https://api.minimaxi.com/v1"
+  model: "MiniMax-M2.7"
+
+# Output format
+output_format: "markdown"

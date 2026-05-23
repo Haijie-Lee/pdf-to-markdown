@@ -12,7 +12,7 @@ from rich.table import Table
 
 from pdf2md.config import Settings, get_config_path, load_config
 from pdf2md.converter import convert_pdf
-from pdf2md.utils import ensure_dir, get_assets_dir, get_output_path
+from pdf2md.utils import ensure_dir, get_output_path
 
 app = typer.Typer(
     name="pdf2md",
@@ -122,10 +122,6 @@ def convert(
 
     settings = _build_settings(use_llm, force_ocr, redo_inline_math, device, config)
     output_path = get_output_path(input_path, output)
-    assets_dir = get_assets_dir(output_path)
-
-    ensure_dir(output_path.parent)
-    ensure_dir(assets_dir)
 
     with Progress(
         SpinnerColumn(),
@@ -143,7 +139,6 @@ def convert(
             raise typer.Exit(code=1)
 
     console.print(f"[green]Output:[/green] {result_path}")
-    console.print(f"[dim]Assets:[/dim] {assets_dir}")
 
 
 @app.command()
@@ -205,9 +200,7 @@ def batch(
         overall = progress.add_task("Batch conversion...", total=len(pdf_files))
 
         for pdf_file in pdf_files:
-            output_path = output_dir / f"{pdf_file.stem}.md"
-            assets_dir = get_assets_dir(output_path)
-            ensure_dir(assets_dir)
+            output_path = get_output_path(pdf_file, output_dir)
 
             try:
                 convert_pdf(pdf_file, output_path, settings)

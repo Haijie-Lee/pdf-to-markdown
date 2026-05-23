@@ -5,9 +5,11 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 from pdf2md.config import Settings
+from pdf2md.utils import ensure_dir, get_assets_dir
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +55,7 @@ def _prepare_env(settings: Settings) -> dict[str, str]:
         env["HOME"] = os.environ["HOME"]
 
     # Windows
-    for key in ("USERPROFILE", "SystemRoot", "TMP", "TEMP"):
+    for key in ("USERPROFILE", "SystemRoot", "TMP", "TEMP", "USERNAME"):
         if key in os.environ:
             env[key] = os.environ[key]
 
@@ -108,58 +110,140 @@ def convert_pdf(
         settings.redo_inline_math,
     )
 
-    # Build marker command
-    cmd = [
-        marker_path,
-        str(input_path),
-        "--output_dir", str(output_path.parent),
-    ]
+    # Run marker in a temp directory, then explicitly move outputs to target.
+    with tempfile.TemporaryDirectory() as tmpdir:
+        cmd = [
+            marker_path,
+            str(input_path),
+            "--output_dir", tmpdir,
+        ]
 
-    if settings.force_ocr:
-        cmd.append("--force_ocr")
+        if settings.force_ocr:
+            cmd.append("--force_ocr")
 
-    if settings.use_llm:
-        cmd.append("--use_llm")
-        cmd.extend(build_llm_args(settings))
+        if settings.use_llm:
+            cmd.append("--use_llm")
+            cmd.extend(build_llm_args(settings))
 
-    if settings.redo_inline_math:
-        cmd.append("--redo_inline_math")
+        if settings.redo_inline_math:
+            cmd.append("--redo_inline_math")
 
-    logger.debug("Running command: %s", " ".join(cmd))
+        logger.debug("Running command: %s", " ".join(cmd))
 
-    # Run marker
-    try:
-        subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            check=True,
-            env=env,
+        try:
+            subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                check=True,
+                env=env,
+            )
+        except subprocess.CalledProcessError as e:
+            error_msg = e.stderr if e.stderr else "Unknown error"
+            error_msg = _sanitize_error(error_msg)
+            logger.error("marker_single failed: %s", error_msg)
+            raise RuntimeError(f"Marker conversion failed: {error_msg}") from e
+
+        tmp_path = Path(tmpdir)
+        # marker creates {stem}/ subdirectory
+        marker_dir = tmp_path / input_path.stem
+
+        # Find the generated markdown
+        generated_md = marker_dir / f"{input_path.stem}.md"
+        if not generated_md.exists():
+            # Fallback: some marker versions put it directly in tmpdir
+            generated_md = tmp_path / f"{input_path.stem}.md"
+            if generated_md.exists():
+                marker_dir = tmp_path
+
+        if not generated_md.exists():
+            raise RuntimeError(
+                f"Expected output file not found after conversion: {output_path}"
+            )
+
+        # Check if marker produced any images before moving files
+        has_images = bool(
+            list(marker_dir.glob("*.jpeg"))
+            or list(marker_dir.glob("*.jpg"))
+            or list(marker_dir.glob("*.png"))
+            or list(marker_dir.glob("*.gif"))
+            or list(marker_dir.glob("*.webp"))
+            or (marker_dir / f"{input_path.stem}_assets").exists()
         )
-    except subprocess.CalledProcessError as e:
-        error_msg = e.stderr if e.stderr else "Unknown error"
-        error_msg = _sanitize_error(error_msg)
-        logger.error("marker_single failed: %s", error_msg)
-        raise RuntimeError(f"Marker conversion failed: {error_msg}") from e
 
-    # marker_single outputs to {output_dir}/{input_stem}.md and {input_stem}_assets/
-    # Move/rename if a specific output path was requested
-    generated = output_path.parent / f"{input_path.stem}.md"
-    if generated.exists() and generated != output_path:
-        logger.debug("Renaming generated file: %s -> %s", generated, output_path)
-        shutil.move(str(generated), str(output_path))
+        # Determine target markdown path: flatten if no images
+        if has_images:
+            target_md_path = output_path
+        else:
+            # No images - place markdown directly at {output_dir}/{stem}.md
+            target_md_path = output_path.parent.parent / f"{input_path.stem}.md"
 
-    # Also move assets directory if it was generated
-    generated_assets = output_path.parent / f"{input_path.stem}_assets"
-    target_assets = output_path.parent / f"{output_path.stem}_assets"
-    if generated_assets.exists() and generated_assets != target_assets:
-        logger.debug("Moving assets: %s -> %s", generated_assets, target_assets)
-        shutil.move(str(generated_assets), str(target_assets))
+        # Ensure target directories exist
+        ensure_dir(target_md_path.parent)
 
-    if not output_path.exists():
-        raise RuntimeError(
-            f"Expected output file not found after conversion: {output_path}"
-        )
+        # Move markdown to target
+        if generated_md != target_md_path:
+            logger.debug("Moving markdown: %s -> %s", generated_md, target_md_path)
+            shutil.move(str(generated_md), str(target_md_path))
 
-    logger.info("Conversion complete: %s", output_path)
-    return output_path
+        # Handle assets / images only if present
+        if has_images:
+            target_assets = get_assets_dir(target_md_path)
+            ensure_dir(target_assets)
+
+            # Move images from marker output directory
+            for pattern in ("*.jpeg", "*.jpg", "*.png", "*.gif", "*.webp"):
+                for img in marker_dir.glob(pattern):
+                    asset_target = target_assets / img.name
+                    if not asset_target.exists():
+                        logger.debug("Moving image: %s -> %s", img, asset_target)
+                        shutil.move(str(img), str(asset_target))
+
+            # Also handle marker's _assets subdirectory if it has content
+            marker_assets = marker_dir / f"{input_path.stem}_assets"
+            if marker_assets.exists():
+                for item in marker_assets.iterdir():
+                    asset_target = target_assets / item.name
+                    if not asset_target.exists():
+                        if item.is_file():
+                            shutil.move(str(item), str(asset_target))
+                        elif item.is_dir():
+                            shutil.copytree(str(item), str(asset_target), dirs_exist_ok=True)
+
+            # Rewrite image references in the Markdown to point to the
+            # relocated ``assets/`` directory.
+            _rewrite_image_paths(target_md_path)
+
+        logger.info("Conversion complete: %s", target_md_path)
+        return target_md_path
+
+
+def _rewrite_image_paths(md_path: Path) -> None:
+    """Rewrite Markdown image paths so they point to ``assets/``.
+
+    marker writes references like ``![](_page_0.jpeg)`` or
+    ``![](stem_assets/_page_0.jpeg)``.  After we relocate images into
+    ``assets/`` this helper updates the Markdown accordingly.
+    """
+    if not md_path.exists():
+        return
+
+    content = md_path.read_text(encoding="utf-8")
+
+    def replacer(match: re.Match[str]) -> str:
+        alt = match.group(1)
+        raw_path = match.group(2)
+        # Extract just the file name (marker may prefix a directory)
+        filename = Path(raw_path).name
+        # Only rewrite references that look like image files
+        if any(filename.lower().endswith(ext) for ext in (
+            ".jpeg", ".jpg", ".png", ".gif", ".webp"
+        )):
+            return f"![{alt}](assets/{filename})"
+        return match.group(0)
+
+    new_content = re.sub(r"!\[([^\]]*)\]\(([^)]+)\)", replacer, content)
+
+    if new_content != content:
+        md_path.write_text(new_content, encoding="utf-8")
+        logger.debug("Rewrote image paths in %s", md_path)

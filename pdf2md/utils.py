@@ -6,21 +6,25 @@ from pathlib import Path
 def get_output_path(input_path: Path, output_path: Path | None = None) -> Path:
     """Determine the output Markdown path from the input PDF path.
 
-    If output_path is provided, use it directly.
-    Otherwise, replace the input extension with .md.
+    Default layout: ``{stem}/{stem}.md`` (uses input stem as folder name).
+    If *output_path* is a file path (``.md`` suffix), use it directly.
+    If *output_path* is a directory, place ``{stem}/{stem}.md`` under it.
     """
     if output_path is not None:
-        return output_path
-    return input_path.with_suffix(".md")
+        if output_path.suffix.lower() == ".md":
+            return output_path
+        # output_path is a directory
+        return output_path / input_path.stem / f"{input_path.stem}.md"
+    return input_path.parent / input_path.stem / f"{input_path.stem}.md"
 
 
-def get_assets_dir(input_path: Path) -> Path:
-    """Get the assets directory path based on the input file name.
+def get_assets_dir(output_path: Path) -> Path:
+    """Get the assets directory path for the given output Markdown path.
 
-    For input "paper.pdf" or "paper.md", returns "paper_assets/".
+    Returns ``assets/`` as a sibling of the Markdown file (e.g.
+    ``paper/assets/`` when *output_path* is ``paper/paper.md``).
     """
-    stem = input_path.stem
-    return input_path.parent / f"{stem}_assets"
+    return output_path.parent / "assets"
 
 
 def ensure_dir(path: Path) -> None:

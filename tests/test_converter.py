@@ -41,6 +41,7 @@ class TestPrepareEnv:
         monkeypatch.setenv("SystemRoot", "C:\\Windows")
         monkeypatch.setenv("TMP", "C:\\tmp")
         monkeypatch.setenv("TEMP", "C:\\temp")
+        monkeypatch.setenv("USERNAME", "test")
         settings = Settings(device="cpu")
 
         env = _prepare_env(settings)
@@ -52,30 +53,47 @@ class TestPrepareEnv:
         assert env.get("SystemRoot") == "C:\\Windows"
         assert env.get("TMP") == "C:\\tmp"
         assert env.get("TEMP") == "C:\\temp"
+        assert env.get("USERNAME") == "test"
 
 
 class TestConvertPdf:
     @patch("pdf2md.converter.shutil.which")
     @patch("pdf2md.converter.subprocess.run")
-    def test_calls_marker_single_with_correct_args(self, mock_run, mock_which):
+    def test_calls_marker_single_with_correct_args(self, mock_run, mock_which, tmp_path):
         mock_which.return_value = "/usr/bin/marker_single"
         mock_run.return_value = Mock(returncode=0, stdout="", stderr="")
         settings = Settings(device="cpu", force_ocr=False, use_llm=False)
 
-        with patch.object(Path, "exists", return_value=True):
-            with patch.object(Path, "is_file", return_value=True):
-                convert_pdf(Path("/docs/paper.pdf"), Path("/docs/paper.md"), settings)
+        # Create a real PDF file for input validation
+        input_pdf = tmp_path / "paper.pdf"
+        input_pdf.write_text("fake pdf")
+
+        # Set up mock marker output in temp dir
+        def side_effect(*args, **kwargs):
+            cmd = args[0]
+            output_dir = Path(cmd[cmd.index("--output_dir") + 1])
+            marker_dir = output_dir / "paper"
+            marker_dir.mkdir(parents=True, exist_ok=True)
+            (marker_dir / "paper.md").write_text("# Paper")
+            return Mock(returncode=0, stdout="", stderr="")
+
+        mock_run.side_effect = side_effect
+
+        # When no images exist, markdown is placed directly at {output_dir}/{stem}.md (flattened)
+        output_md = tmp_path / "output" / "paper" / "paper.md"
+        result = convert_pdf(input_pdf, output_md, settings)
 
         mock_run.assert_called_once()
         call_kwargs = mock_run.call_args[1]
-        assert "env" in call_kwargs  # env passed as keyword arg
+        assert "env" in call_kwargs
         assert call_kwargs["env"]["TORCH_DEVICE"] == "cpu"
+        # No images produced, so output is flattened to {output_dir}/paper.md
+        assert result == tmp_path / "output" / "paper.md"
 
     @patch("pdf2md.converter.shutil.which")
     @patch("pdf2md.converter.subprocess.run")
-    def test_adds_llm_args_when_enabled(self, mock_run, mock_which):
+    def test_adds_llm_args_when_enabled(self, mock_run, mock_which, tmp_path):
         mock_which.return_value = "/usr/bin/marker_single"
-        mock_run.return_value = Mock(returncode=0, stdout="", stderr="")
         settings = Settings(
             device="cpu",
             use_llm=True,
@@ -84,66 +102,127 @@ class TestConvertPdf:
             llm_model="MiniMax-M2.7",
         )
 
-        with patch.object(Path, "exists", return_value=True):
-            with patch.object(Path, "is_file", return_value=True):
-                convert_pdf(Path("/docs/paper.pdf"), Path("/docs/paper.md"), settings)
+        input_pdf = tmp_path / "paper.pdf"
+        input_pdf.write_text("fake pdf")
+
+        def side_effect(*args, **kwargs):
+            output_dir = Path(args[0][3])  # --output_dir is 4th arg
+            marker_dir = output_dir / "paper"
+            marker_dir.mkdir(parents=True, exist_ok=True)
+            (marker_dir / "paper.md").write_text("# Paper")
+            return Mock(returncode=0, stdout="", stderr="")
+
+        mock_run.side_effect = side_effect
+
+        output_md = tmp_path / "paper" / "paper.md"
+        convert_pdf(input_pdf, output_md, settings)
 
         call_args = mock_run.call_args[0][0]
         assert "--use_llm" in call_args
-        # Verify LLM CLI args are passed to marker
         assert "--llm_service" in call_args
         assert "--openai_api_key" in call_args
         assert "--openai_model" in call_args
 
     @patch("pdf2md.converter.shutil.which")
     @patch("pdf2md.converter.subprocess.run")
-    def test_adds_force_ocr_when_enabled(self, mock_run, mock_which):
+    def test_adds_force_ocr_when_enabled(self, mock_run, mock_which, tmp_path):
         mock_which.return_value = "/usr/bin/marker_single"
-        mock_run.return_value = Mock(returncode=0, stdout="", stderr="")
         settings = Settings(device="cpu", force_ocr=True)
 
-        with patch.object(Path, "exists", return_value=True):
-            with patch.object(Path, "is_file", return_value=True):
-                convert_pdf(Path("/docs/paper.pdf"), Path("/docs/paper.md"), settings)
+        input_pdf = tmp_path / "paper.pdf"
+        input_pdf.write_text("fake pdf")
+
+        def side_effect(*args, **kwargs):
+            output_dir = Path(args[0][3])
+            marker_dir = output_dir / "paper"
+            marker_dir.mkdir(parents=True, exist_ok=True)
+            (marker_dir / "paper.md").write_text("# Paper")
+            return Mock(returncode=0, stdout="", stderr="")
+
+        mock_run.side_effect = side_effect
+
+        output_md = tmp_path / "paper" / "paper.md"
+        convert_pdf(input_pdf, output_md, settings)
 
         call_args = mock_run.call_args[0][0]
         assert "--force_ocr" in call_args
 
     @patch("pdf2md.converter.shutil.which")
     @patch("pdf2md.converter.subprocess.run")
-    def test_raises_on_marker_failure(self, mock_run, mock_which):
+    def test_raises_on_marker_failure(self, mock_run, mock_which, tmp_path):
         mock_which.return_value = "/usr/bin/marker_single"
         mock_run.side_effect = subprocess.CalledProcessError(1, "marker_single")
         settings = Settings(device="cpu")
 
-        with patch.object(Path, "exists", return_value=True):
-            with patch.object(Path, "is_file", return_value=True):
-                with pytest.raises(RuntimeError, match="Marker conversion failed"):
-                    convert_pdf(Path("/docs/paper.pdf"), Path("/docs/paper.md"), settings)
+        input_pdf = tmp_path / "paper.pdf"
+        input_pdf.write_text("fake pdf")
+        output_md = tmp_path / "paper" / "paper.md"
+
+        with pytest.raises(RuntimeError, match="Marker conversion failed"):
+            convert_pdf(input_pdf, output_md, settings)
 
     @patch("pdf2md.converter.shutil.which")
-    def test_raises_when_marker_not_found(self, mock_which):
+    def test_raises_when_marker_not_found(self, mock_which, tmp_path):
         mock_which.return_value = None
         settings = Settings(device="cpu")
 
-        with patch.object(Path, "exists", return_value=True):
-            with patch.object(Path, "is_file", return_value=True):
-                with pytest.raises(RuntimeError, match="marker_single not found"):
-                    convert_pdf(Path("/docs/paper.pdf"), Path("/docs/paper.md"), settings)
+        input_pdf = tmp_path / "paper.pdf"
+        input_pdf.write_text("fake pdf")
+        output_md = tmp_path / "paper" / "paper.md"
+
+        with pytest.raises(RuntimeError, match="marker_single not found"):
+            convert_pdf(input_pdf, output_md, settings)
 
     @patch("pdf2md.converter.shutil.which")
     @patch("pdf2md.converter.subprocess.run")
-    def test_adds_redo_inline_math_when_enabled(self, mock_run, mock_which):
+    def test_adds_redo_inline_math_when_enabled(self, mock_run, mock_which, tmp_path):
         mock_which.return_value = "/usr/bin/marker_single"
-        mock_run.return_value = Mock(returncode=0, stdout="", stderr="")
         settings = Settings(device="cpu", redo_inline_math=True)
 
-        with patch.object(Path, "exists", return_value=True):
-            with patch.object(Path, "is_file", return_value=True):
-                convert_pdf(Path("/docs/paper.pdf"), Path("/docs/paper.md"), settings)
+        input_pdf = tmp_path / "paper.pdf"
+        input_pdf.write_text("fake pdf")
+
+        def side_effect(*args, **kwargs):
+            output_dir = Path(args[0][3])
+            marker_dir = output_dir / "paper"
+            marker_dir.mkdir(parents=True, exist_ok=True)
+            (marker_dir / "paper.md").write_text("# Paper")
+            return Mock(returncode=0, stdout="", stderr="")
+
+        mock_run.side_effect = side_effect
+
+        output_md = tmp_path / "paper" / "paper.md"
+        convert_pdf(input_pdf, output_md, settings)
 
         call_args = mock_run.call_args[0][0]
         assert "--redo_inline_math" in call_args
+
+    @patch("pdf2md.converter.shutil.which")
+    @patch("pdf2md.converter.subprocess.run")
+    def test_moves_images_to_assets_dir(self, mock_run, mock_which, tmp_path):
+        mock_which.return_value = "/usr/bin/marker_single"
+        settings = Settings(device="cpu")
+
+        input_pdf = tmp_path / "paper.pdf"
+        input_pdf.write_text("fake pdf")
+
+        def side_effect(*args, **kwargs):
+            output_dir = Path(args[0][3])
+            marker_dir = output_dir / "paper"
+            marker_dir.mkdir(parents=True, exist_ok=True)
+            (marker_dir / "paper.md").write_text("# Paper")
+            (marker_dir / "_page_0.jpeg").write_text("fake image")
+            return Mock(returncode=0, stdout="", stderr="")
+
+        mock_run.side_effect = side_effect
+
+        output_md = tmp_path / "paper" / "paper.md"
+        result = convert_pdf(input_pdf, output_md, settings)
+
+        assert result == output_md
+        assets_dir = tmp_path / "paper" / "assets"
+        assert assets_dir.exists()
+        assert (assets_dir / "_page_0.jpeg").exists()
 
 
 class TestBuildLlmArgs:

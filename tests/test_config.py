@@ -1,4 +1,5 @@
 from pathlib import Path
+from unittest.mock import patch
 
 import yaml
 
@@ -33,7 +34,8 @@ class TestLoadConfig:
 
 
 class TestSettings:
-    def test_default_values(self):
+    @patch("pdf2md.config.load_dotenv")
+    def test_default_values(self, mock_load_dotenv):
         settings = Settings.from_sources()
         assert settings.device == "cpu"
         assert settings.force_ocr is False
@@ -43,26 +45,30 @@ class TestSettings:
         assert settings.llm_model == "MiniMax-M2.7"
         assert settings.output_format == "markdown"
 
-    def test_cli_args_override_defaults(self):
+    @patch("pdf2md.config.load_dotenv")
+    def test_cli_args_override_defaults(self, mock_load_dotenv):
         settings = Settings.from_sources(cli_args={"device": "cuda", "force_ocr": True})
         assert settings.device == "cuda"
         assert settings.force_ocr is True
 
-    def test_env_vars_override_defaults(self, monkeypatch):
+    @patch("pdf2md.config.load_dotenv")
+    def test_env_vars_override_defaults(self, mock_load_dotenv, monkeypatch):
         monkeypatch.setenv("PDF2MD_DEVICE", "cuda")
         monkeypatch.setenv("PDF2MD_FORCE_OCR", "true")
         settings = Settings.from_sources()
         assert settings.device == "cuda"
         assert settings.force_ocr is True
 
-    def test_llm_settings_from_env(self, monkeypatch):
+    @patch("pdf2md.config.load_dotenv")
+    def test_llm_settings_from_env(self, mock_load_dotenv, monkeypatch):
         monkeypatch.setenv("PDF2MD_LLM_API_KEY", "sk-test-key")
         monkeypatch.setenv("PDF2MD_LLM_BASE_URL", "https://custom.api.com")
         settings = Settings.from_sources()
         assert settings.llm_api_key == "sk-test-key"
         assert settings.llm_base_url == "https://custom.api.com"
 
-    def test_bool_parsing_from_string(self, monkeypatch):
+    @patch("pdf2md.config.load_dotenv")
+    def test_bool_parsing_from_string(self, mock_load_dotenv, monkeypatch):
         # Test truthy strings
         for truthy in ("true", "True", "1", "yes", "on"):
             monkeypatch.setenv("PDF2MD_FORCE_OCR", truthy)
@@ -83,7 +89,8 @@ class TestSettings:
             assert settings.use_llm is False, f"failed for {falsy!r}"
             assert settings.redo_inline_math is False, f"failed for {falsy!r}"
 
-    def test_from_sources_loads_config_file(self, tmp_path, monkeypatch):
+    @patch("pdf2md.config.load_dotenv")
+    def test_from_sources_loads_config_file(self, mock_load_dotenv, tmp_path, monkeypatch):
         # Ensure env vars do not interfere
         monkeypatch.delenv("PDF2MD_DEVICE", raising=False)
         monkeypatch.delenv("PDF2MD_FORCE_OCR", raising=False)
@@ -96,7 +103,8 @@ class TestSettings:
         assert settings.device == "cuda"
         assert settings.force_ocr is True
 
-    def test_from_sources_flattens_nested_llm(self, tmp_path, monkeypatch):
+    @patch("pdf2md.config.load_dotenv")
+    def test_from_sources_flattens_nested_llm(self, mock_load_dotenv, tmp_path, monkeypatch):
         # Ensure env vars do not interfere
         monkeypatch.delenv("PDF2MD_LLM_API_KEY", raising=False)
         monkeypatch.delenv("PDF2MD_LLM_BASE_URL", raising=False)
@@ -120,7 +128,10 @@ class TestSettings:
         assert settings.llm_model == "file-model"
         assert settings.use_llm is True
 
-    def test_from_sources_cli_args_override_config_file(self, tmp_path, monkeypatch):
+    @patch("pdf2md.config.load_dotenv")
+    def test_from_sources_cli_args_override_config_file(
+        self, mock_load_dotenv, tmp_path, monkeypatch
+    ):
         # Ensure env vars do not interfere
         monkeypatch.delenv("PDF2MD_DEVICE", raising=False)
 
@@ -131,14 +142,18 @@ class TestSettings:
         )
         assert settings.device == "mps"
 
-    def test_from_sources_env_vars_override_config_file(self, tmp_path, monkeypatch):
+    @patch("pdf2md.config.load_dotenv")
+    def test_from_sources_env_vars_override_config_file(
+        self, mock_load_dotenv, tmp_path, monkeypatch
+    ):
         config_file = tmp_path / "config.yaml"
         config_file.write_text(yaml.dump({"device": "cuda"}))
         monkeypatch.setenv("PDF2MD_DEVICE", "mps")
         settings = Settings.from_sources(config_path=config_file)
         assert settings.device == "mps"
 
-    def test_from_sources_cli_args_override_env_vars(self, tmp_path, monkeypatch):
+    @patch("pdf2md.config.load_dotenv")
+    def test_from_sources_cli_args_override_env_vars(self, mock_load_dotenv, tmp_path, monkeypatch):
         config_file = tmp_path / "config.yaml"
         config_file.write_text(yaml.dump({"device": "cuda"}))
         monkeypatch.setenv("PDF2MD_DEVICE", "mps")

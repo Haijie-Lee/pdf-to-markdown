@@ -29,7 +29,8 @@ class TestIntegration:
         # Verify settings were built with correct values
         call_args = mock_convert.call_args
         assert call_args[0][0] == Path(pdf_path)
-        assert call_args[0][1] == Path(pdf_path).with_suffix(".md")
+        pdf = Path(pdf_path)
+        assert call_args[0][1] == pdf.parent / pdf.stem / f"{pdf.stem}.md"
 
     def test_config_command_shows_table(self):
         """Test that config command produces readable output."""
